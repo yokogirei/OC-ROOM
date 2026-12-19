@@ -119,7 +119,7 @@ def save_theme():
   if 'remove_image' in request.form: c.execute("DELETE FROM meta WHERE k='theme:image'")
   if data is not None: c.execute("INSERT OR REPLACE INTO meta VALUES('theme:image',?)",(data,))
  flash('背景を保存しました。'); return redirect('/')
-MENU_ITEMS = [('groups', 'グループ'), ('relations', '相関図'), ('world', '世界観'), ('gallery', 'イラスト'), ('height', '身長比較'), ('age', '年齢比較'), ('species', '種族一覧'), ('ability', '能力一覧'), ('gacha', 'ガチャ'), ('notes', '創作メモ'), ('club', '部活一覧'), ('class', 'クラス一覧'), ('birthday','誕生日一覧'), ('gender','性別一覧'), ('prompt','プロンプト作成')]
+MENU_ITEMS = [('groups', 'グループ'), ('relations', '相関図'), ('world', '世界観'), ('gallery', 'イラスト'), ('height', '身長比較'), ('age', '年齢比較'), ('species', '種族一覧'), ('ability', '能力一覧'), ('gacha', 'ガチャ'), ('notes', '創作メモ'), ('club', '部活一覧'), ('class', 'クラス一覧'), ('birthday','誕生日一覧'), ('gender','性別一覧'), ('prompt','プロンプト一覧')]
 def menu_enabled():
  if not getattr(ctx,'room',None) or not (roomroot()/'oc.sqlite').exists(): return []
  with db() as c: rec=c.execute("SELECT v FROM meta WHERE k='menu:enabled'").fetchone()
@@ -474,40 +474,39 @@ def birthday_month(r,value):
  return str(int(raw))+'月' if raw.isdecimal() and 1<=int(raw)<=12 else ''
 
 def prompt_tool():
+ # 一覧は管理者であっても一般公開キャラの公開済みプロンプトだけを掲載する。
+ if request.method!='GET': abort(405)
  with db() as c:
-  rows=c.execute('SELECT *, (SELECT min(id) FROM pics WHERE cid=chars.id) pic FROM chars '+('' if admin() else 'WHERE public=1')+' ORDER BY id').fetchall()
-  cid=request.args.get('id',''); selected=next((r for r in rows if str(r['id'])==cid),None)
-  if cid and selected is None: abort(404)
-  pics=c.execute('SELECT id FROM pics WHERE cid=? ORDER BY id',(cid,)).fetchall() if selected else []
-  pid=request.args.get('pic',str(pics[0]['id']) if pics else '')
-  if pid and not any(str(p['id'])==pid for p in pics): abort(404)
-  key='prompt:image:'+cid+':'+pid
-  if request.method=='POST':
-   guard()
-   if selected is None or not pid: abort(404)
-   value=request.form.get('prompt','').strip()
-   if len(value)>20000 or re.search(r'[\u3040-\u30ff\u3400-\u9fff]',value): abort(400)
-   c.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',(key,value))
-   return redirect('/tools/prompt?'+urlencode({'id':cid,'pic':pid}))
-  saved=c.execute('SELECT v FROM meta WHERE k=?',(key,)).fetchone() if selected else None
- return page(PROMPT_PAGE,rows=rows,selected=selected,pics=pics,pid=pid,prompt=saved[0] if saved else '')
-PROMPT_PAGE='''<a href="/">← 図鑑</a><h1>プロンプト作成</h1>{% if selected %}<a href="/tools/prompt">← キャラクター一覧</a><div class="panel"><h2>{{selected.name}}</h2>{% if pics %}<p>解析する画像を選択</p><div class="grid">{% for p in pics %}<a class="tile" href="/tools/prompt?id={{selected.id}}&pic={{p.id}}" style="border:{{'3px solid #7056a5' if p.id|string==pid else '1px solid #ddd'}}"><img class="portrait" src="/pic/{{p.id}}"><div>画像 {{loop.index}}</div></a>{% endfor %}</div><img id="analysisImage" src="/pic/{{pid}}" style="display:block;max-width:100%;max-height:320px;object-fit:contain;margin:16px auto"><form method="post" {% if not admin %}onsubmit="return false"{% endif %}><input type="hidden" name="csrf" value="{{csrf}}"><label>英語プロンプト</label><textarea id="promptText" name="prompt" rows="10">{{prompt}}</textarea><p class="muted">アニメ画像向けWD Tagger v3を端末で実行します。初回は大容量のモデルをダウンロードします。Wi-Fi推奨。細部の認識には誤りがあり得ます。</p><button type="button" id="generatePrompt" onclick="ocGeneratePrompt()">画像から生成・再生成</button> {% if admin %}<button id="savePrompt" type="submit">保存</button>{% endif %} <button type="button" onclick="copyPrompt()">コピー</button><p id="copyStatus" role="status" class="muted"></p></form>{% else %}<p>画像を登録してください。</p>{% endif %}</div><script>async function copyPrompt(){const t=document.getElementById('promptText');try{await navigator.clipboard.writeText(t.value);document.getElementById('copyStatus').textContent='コピーしました';}catch(e){t.focus();t.select();document.getElementById('copyStatus').textContent='選択した文字をコピーしてください';}}</script>{% if pics %}<script>
-let wdSession=null, wdTags=null;
-async function ocGeneratePrompt(){
- const button=document.getElementById('generatePrompt'),status=document.getElementById('copyStatus'),output=document.getElementById('promptText'),save=document.getElementById('savePrompt');
- button.disabled=true;if(save)save.disabled=true;status.textContent='画像認識AIを準備中…';
- try{
- const ort=await import('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.mjs');
- ort.env.wasm.wasmPaths='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';ort.env.wasm.numThreads=1;
- const base='https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/';
- if(!wdTags){status.textContent='タグ一覧を取得中…';const r=await fetch(base+'selected_tags.csv');if(!r.ok)throw Error('タグ取得 HTTP '+r.status);const csv=await r.text();wdTags=csv.trim().split(/\\r?\\n/).slice(1).map(line=>{const m=line.match(/^(?:[^,]*),("(?:[^"]|"")*"|[^,]*),([^,]*)/);if(!m)throw Error('タグ形式が不正です');return {name:m[1].replace(/^"|"$/g,'').replace(/""/g,'"'),category:Number(m[2])};});}
- if(!wdSession){status.textContent='モデル取得中（約379MB、Wi-Fi推奨）…';const r=await fetch(base+'model.onnx');if(!r.ok)throw Error('モデル取得 HTTP '+r.status);const bytes=await r.arrayBuffer();status.textContent='AIを初期化中…';wdSession=await ort.InferenceSession.create(bytes,{executionProviders:['wasm'],graphOptimizationLevel:'all'});}
- status.textContent='画像を解析中…';await new Promise(r=>setTimeout(r,50));
- const img=document.getElementById('analysisImage');await img.decode();const size=448,canvas=document.createElement('canvas');canvas.width=canvas.height=size;const c=canvas.getContext('2d');c.fillStyle='white';c.fillRect(0,0,size,size);const scale=size/Math.max(img.naturalWidth,img.naturalHeight),w=img.naturalWidth*scale,h=img.naturalHeight*scale;c.drawImage(img,(size-w)/2,(size-h)/2,w,h);const rgba=c.getImageData(0,0,size,size).data,arr=new Float32Array(size*size*3);for(let i=0,j=0;i<rgba.length;i+=4){arr[j++]=rgba[i+2];arr[j++]=rgba[i+1];arr[j++]=rgba[i];}
- const result=await wdSession.run({[wdSession.inputNames[0]]:new ort.Tensor('float32',arr,[1,size,size,3])});const scores=result[wdSession.outputNames[0]].data;if(scores.length!==wdTags.length)throw Error('タグ数が一致しません');const tags=wdTags.map((t,i)=>({...t,score:scores[i]})).filter(t=>t.category===0&&t.score>=0.35&&/^[\\x20-\\x7e]+$/.test(t.name)).sort((a,b)=>b.score-a.score).map(t=>t.name.replace(/_/g,' '));if(!tags.length)throw Error('十分な確度のタグが見つかりません');output.value=tags.join(', ');status.textContent=save?'生成完了。内容を確認して保存できます。':'生成完了。コピーできます。図鑑には保存されません。';
- }catch(e){console.error(e);status.textContent='画像解析に失敗しました: '+String(e.message||e)+'。端末のメモリや通信環境をご確認ください。';}finally{button.disabled=false;if(save)save.disabled=false;}
-}
-</script>{% endif %}{% else %}<div class="grid">{% for r in rows %}<a class="tile" href="/tools/prompt?id={{r.id}}">{% if r.pic %}<img class="portrait" src="/pic/{{r.pic}}" loading="lazy">{% else %}<div class="placeholder">画像未登録</div>{% endif %}<div>{{r.name or '名前未設定'}}</div></a>{% endfor %}</div>{% endif %}'''
+  rows=c.execute('SELECT id,name,grp,fields,(SELECT min(id) FROM pics WHERE cid=chars.id) pic FROM chars WHERE public=1 ORDER BY id').fetchall()
+ entries=[]
+ for r in rows:
+  f=json.loads(r['fields'])
+  if f.get(PROMPT_PUBLIC_KEY)!='1': continue
+  prompts=[(k,v) for k,v in prompt_entries(f) if isinstance(v,str) and v.strip()]
+  if prompts: entries.append(dict(id=r['id'],name=r['name'],grp=r['grp'],pic=r['pic'],prompts=prompts))
+ return page(PROMPT_LIST_PAGE+COPY_PROFILE_PROMPT,entries=entries,selected=request.args.get('id',''))
+
+PROMPT_LIST_PAGE='''<a href="/">← 図鑑</a><h1>プロンプト一覧</h1>
+<style>
+.prompt-list-card{padding:12px;margin-bottom:9px}
+.prompt-list-card summary{display:flex;align-items:center;gap:12px;cursor:pointer;list-style:none}
+.prompt-list-card summary::-webkit-details-marker{display:none}
+.prompt-thumb{flex:0 0 66px;width:66px;height:66px;border-radius:9px;background:#eee9f5;object-fit:contain;display:grid;place-items:center;font-size:11px;color:#9386a9}
+.prompt-title{min-width:0;flex:1;overflow-wrap:anywhere}
+.prompt-arrow{color:#7056a5;font-size:18px;flex:none}
+.prompt-list-card[open] .prompt-arrow{transform:rotate(180deg)}
+.prompt-list-content{border-top:1px solid #e6e0ef;margin-top:12px;padding-top:10px}
+.prompt-list-content textarea{display:block;min-height:120px;margin-bottom:8px;resize:vertical}
+.prompt-list-content [role=status]{margin:4px 0}
+</style>
+<p class="muted">公開されているプロンプト：{{entries|length}}人</p>
+{% for r in entries %}
+<details class="panel prompt-list-card" {% if r.id|string==selected %}open{% endif %}>
+<summary>{% if r.pic %}<img class="prompt-thumb" loading="lazy" src="/pic/{{r.pic}}" alt="">{% else %}<span class="prompt-thumb">画像なし</span>{% endif %}<span class="prompt-title"><b>{{r.name or '名前未設定'}}</b>{% if r.grp %}<span class="muted" style="display:block">{{r.grp}}</span>{% endif %}</span><span class="prompt-arrow" aria-hidden="true">⌄</span></summary>
+<div class="prompt-list-content">
+{% for k,v in r.prompts %}<div class="profile-prompt">{% if r.prompts|length>1 %}<label>{{k}}</label>{% endif %}<textarea readonly rows="6" aria-label="{{k}}">{{v}}</textarea><button type="button" onclick="copyProfilePrompt(this)">コピー</button><p class="muted" role="status" aria-live="polite"></p></div>{% endfor %}
+<p><a href="/c/{{r.id}}">キャラクター詳細を見る →</a></p></div></details>
+{% else %}<div class="panel muted">公開されているプロンプトはまだありません。{% if admin %}<p>キャラ編集でプロンプトを入力し、「閲覧者にもプロンプトを表示する」にチェックして保存してください。</p>{% endif %}</div>{% endfor %}'''
 
 def split_memberships(value):
  return list(dict.fromkeys(x.strip() for x in re.split(r"[、,，､;；/／\n\r\t 　]+",str(value or "")) if x.strip()))
